@@ -1,0 +1,91 @@
+name: Sync NTU Mail to Gmail
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      check_connectivity:
+        description: "Only test TLS connectivity to NTU POP3 and Gmail IMAP (no secrets required)"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Preview messages to import without modifying Gmail or state"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ntu-mail-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Test server connectivity only
+        if: ${{ inputs.check_connectivity == true }}
+        env:
+          POP3_HOST: ${{ vars.POP3_HOST }}
+          POP3_PORT: ${{ vars.POP3_PORT }}
+        run: python3 bridge.py --check-connectivity
+
+      - name: Prepare sync-state branch
+        if: ${{ inputs.check_connectivity != true }}
+        run: |
+          mkdir -p /tmp/sync-state
+          if git ls-remote --exit-code --heads origin sync-state >/dev/null 2>&1; then
+            git fetch origin sync-state:sync-state
+            git worktree add /tmp/sync-state sync-state
+          else
+            git worktree add --orphan -b sync-state /tmp/sync-state
+          fi
+
+      - name: Sync POP3 to Gmail
+        if: ${{ inputs.check_connectivity != true }}
+        env:
+          NTU_USER: ${{ secrets.NTU_USER }}
+          NTU_PASS: ${{ secrets.NTU_PASS }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          POP3_HOST: ${{ vars.POP3_HOST }}
+          POP3_PORT: ${{ vars.POP3_PORT }}
+          GMAIL_LABEL: ${{ vars.GMAIL_LABEL }}
+          SKIP_INBOX: ${{ vars.SKIP_INBOX }}
+          INITIAL_BACKFILL: ${{ vars.INITIAL_BACKFILL }}
+          MARK_BACKFILL_READ: ${{ vars.MARK_BACKFILL_READ }}
+          BATCH_LIMIT: ${{ vars.BATCH_LIMIT }}
+          STATE_FILE: /tmp/sync-state/state.json
+          DRY_RUN: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ] && { [ -z "$NTU_USER" ] || [ -z "$NTU_PASS" ] || [ -z "$GMAIL_USER" ] || [ -z "$GMAIL_APP_PASSWORD" ]; }; then
+            echo "Secrets not configured yet; skipping scheduled sync."
+            exit 0
+          fi
+          python3 bridge.py
+
+      - name: Persist sync state
+        if: ${{ always() && inputs.check_connectivity != true && inputs.dry_run != true }}
+        run: |
+          cd /tmp/sync-state
+          if [ -f state.json ] && [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            git commit -m "chore(state): update sync state"
+            git push origin sync-state
+          else
+            echo "No state changes to push."
+          fi
