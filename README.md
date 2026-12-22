@@ -1,51 +1,48 @@
 # ntu-mail-bridge
 
-Read-only POP3 → Gmail IMAP sync bridge for NTU Mail (`@ntu.edu.tw`), powered by GitHub Actions (zero self-hosted server required, zero third-party Python dependencies).
+Copy incoming NTU Mail (`@ntu.edu.tw`) to Gmail every 30 minutes with GitHub Actions. The bridge uses POP3 to read NTU Mail and leaves the original messages on the NTU server. It runs on GitHub-hosted runners and uses only Python's standard library.
 
-Google has announced that Gmail will retire [web-based POP mail fetching](https://support.google.com/mail/answer/17101213) in January 2027. Use this template to run your own sync in a **private GitHub repository** with credentials stored in GitHub Actions secrets.
+Google has announced that Gmail will retire web-based POP fetching in January 2027. [Gmail Help](https://support.google.com/mail/answer/17101213)
 
-## Features
+## Set up your private copy
 
-- **Read-only on NTU Mail**. Fetches messages over POP3 and leaves them on the NTU server.
-- **Preserves original timestamps**: parses the email `Date` header into IMAP `INTERNALDATE`.
-- **Automatic Gmail labeling**: appends to `INBOX` and applies your chosen Gmail label (default `NTU`) automatically, or archives directly under the label (`SKIP_INBOX=true`).
-- **Duplicate protection**: tracks synced POP3 UIDLs on an orphan `sync-state` branch (never stores email content or credentials) plus secondary `Message-ID` deduplication against Gmail.
-- **60-day schedule keepalive**: refreshes a heartbeat timestamp every 30 days so GitHub Actions does not auto-disable the cron job during quiet periods.
-- **Safe first run**: defaults to importing only the newest 50 messages (marked as read) while recording older UIDLs as seen.
+1. Select [**Use this template**](https://github.com/HyperSoWeak/ntu-mail-bridge-public/generate) and create a **Private** repository under your own GitHub account. Do the rest of the setup in that repository.
+2. Decide how much existing mail to import. By default, the first sync imports up to the 50 newest messages and marks them as read in Gmail. To sync only mail that arrives after the first run, set `INITIAL_BACKFILL` to `0` under **Settings → Secrets and variables → Actions → Variables → New repository variable**. Set any needed [optional settings](#optional-settings) before adding the secrets, since a scheduled sync can start as soon as all four secrets are set.
+3. Turn on 2-Step Verification for your destination Google account and [create a Google App Password](https://myaccount.google.com/apppasswords). Some managed accounts and security settings restrict access to App Passwords. [Google Account Help](https://support.google.com/accounts/answer/185833)
+4. Under **Settings → Secrets and variables → Actions → Secrets**, click **New repository secret** for each of these values.
 
-## Setup
+   | Secret | Value |
+   |---|---|
+   | `NTU_USER` | Your NTU Mail username, such as your student ID |
+   | `NTU_PASS` | Your NTU Mail password |
+   | `GMAIL_USER` | The full address of your destination Gmail account |
+   | `GMAIL_APP_PASSWORD` | The App Password generated in step 3 |
 
-1. **Create a private copy**: Click **Use this template** → create a **Private** repository under your own GitHub account.
-2. **Create a Gmail App Password**:
-   - Enable 2-Step Verification on your Google account.
-   - Go to Google Account → Security → **App passwords** and generate a 16-character password.
-3. **Add 4 Repository Secrets** (*Settings → Secrets and variables → Actions → Secrets*):
-   - `NTU_USER`: your NTU ID (e.g. `b01234567`; `@ntu.edu.tw` is stripped automatically if included)
-   - `NTU_PASS`: your NTU Mail password
-   - `GMAIL_USER`: your destination Gmail address
-   - `GMAIL_APP_PASSWORD`: the 16-character Gmail App Password
-4. **Optional Repository Variables** (*Settings → Secrets and variables → Actions → Variables*):
+5. Open **Actions → Sync NTU Mail to Gmail → Run workflow**. Enable Actions or the workflow in your private repository if prompted. Leave both inputs unchecked to sync now. Check the run summary and look for imported messages under your label in Gmail (default **NTU**). [GitHub Actions manual run guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+
+### Preview or troubleshoot
+
+- Select `check_connectivity` to test TLS connections to both mail servers without logging in.
+- Select `dry_run` to log in to NTU Mail and preview which messages are queued. This mode leaves Gmail and sync state untouched. Gmail login is checked during a live run when there are messages to process.
+- Keep the `sync-state` branch. It records which POP3 messages the bridge has handled, and the bridge also checks Gmail for matching `Message-ID` headers. Keep your deployment repository private since state and workflow logs can reveal sync activity.
+
+## Optional settings
+
+Add these under **Settings → Secrets and variables → Actions → Variables** in your private repository.
 
 | Variable | Default | Description |
 |---|---|---|
-| `POP3_HOST` | `msa.ntu.edu.tw` | Use `ccms.ntu.edu.tw` for faculty / non-ID alumni accounts |
-| `GMAIL_LABEL` | `NTU` | Gmail label applied to imported mail (auto-created if missing) |
-| `SKIP_INBOX` | `false` | Set `true` to archive directly under `GMAIL_LABEL` without entering Inbox |
-| `INITIAL_BACKFILL` | `50` | First-run import count: `0` (future mail only), integer `N`, or `all` (batched) |
-| `MARK_BACKFILL_READ` | `true` | Mark initial backfill messages as read to avoid notification flood |
-| `BATCH_LIMIT` | `50` | Max messages imported per workflow run |
+| `POP3_HOST` | `msa.ntu.edu.tw` | POP3 host for student-ID accounts. Use the host listed for your account type in the [NTU mail settings](https://jsc.cc.ntu.edu.tw/ntucc/email/mailsoftwaresetup.html). |
+| `POP3_PORT` | `995` | TLS port for the NTU Mail POP3 server. |
+| `GMAIL_LABEL` | `NTU` | Label for imported mail. The bridge creates it automatically. |
+| `SKIP_INBOX` | `false` | Set `true` to place mail directly under the Gmail label and skip the Inbox. |
+| `INITIAL_BACKFILL` | `50` | Set the number of existing messages to import, `0` for future mail only, or `all` to import the existing mailbox in batches. |
+| `MARK_BACKFILL_READ` | `true` | Mark messages imported during the initial sync as read. |
+| `BATCH_LIMIT` | `50` | Maximum number of messages queued for import per workflow run. |
 
-5. **Run a manual test**:
-   - Open **Actions → Sync NTU Mail to Gmail → Run workflow**.
-   - Optional: enable `check_connectivity` first to verify TLS connectivity, or `dry_run` to preview what would be imported.
+## Run locally
 
-## Security Notes
-
-- Keep your deployment repository private. The `sync-state` branch records POP3 message identifiers and timestamps. Workflow logs can reveal sync activity.
-
-## Local / Self-hosted Usage
-
-You can also run `bridge.py` directly on your own machine or workstation via `cron` / `systemd` timer:
+Run `bridge.py` with Python 3.12. You can schedule the same command with `cron` or a systemd timer.
 
 ```bash
 export NTU_USER=b01234567
